@@ -255,6 +255,8 @@ class CustomMediaPreference:
         self.subtitle_language = ""
         self.subtitle_track_id = -1
         self.subtitle_name = ""
+        # None: not known (preference saved by an older version)
+        self.subtitle_forced = None
         self.enable_subtitles = False
 
     def apply_to_player(self, player):
@@ -330,21 +332,25 @@ class CustomMediaPreference:
         :return: The subtitle track index that matches the custom media preference, or None if no subtitle track matches
         """
         return self.find_track(player, player.subtitles, self.subtitle_language, self.subtitle_name,
-                               self.subtitle_track_id, 'Subtitle')
+                               self.subtitle_track_id, 'Subtitle', self.subtitle_forced)
 
     @staticmethod
-    def find_track(player, streams, language, name, track_id, track_type):
+    def find_track(player, streams, language, name, track_id, track_type, forced=None):
         """
         Find the stored track in this media. The tracks of the stored language are searched first; the stored
         value may be in any code form (eng / en / deu / ger / eng-AU / pob ...), e.g. saved on Kodi 21 and replayed
         on Kodi 22. A track of the stored region is preferred to one of unknown region (langutils.match_score).
-        When several tracks fit, the one with the stored title is taken, then the one at the stored index, then
-        the first. When no track has the stored language, the track at the stored index is taken.
+        When several tracks fit, a forced track is only taken for a forced one (and a full one for a full one) if
+        possible, then the one with the stored title is taken, then the one at the stored index, then the first.
+        When no track has the stored language, the track at the stored index is taken, unless it is in another language.
 
         :return: the track index, or None if no track matches
         """
         playing = player.getPlayingFile()
         found = langutils.best_matches(language, streams, track_type) if language else []
+        if len(found) > 1 and forced is not None:
+            found = [stream['index'] for stream in streams
+                     if stream['index'] in found and player.isForcedTrack(stream) == forced] or found
         if len(found) > 1 and name:
             named = [stream['index'] for stream in streams if stream['index'] in found and stream.get('name') == name]
             if named:
@@ -365,6 +371,9 @@ class CustomMediaPreference:
         if track_id != -1:
             log(LOG_DEBUG, f"Failed to find {track_type} track by language {language} for file {playing}. Trying by index")
             if track_id < len(streams):
+                if language and not langutils.is_special(language) and langutils.effective_language(streams[track_id]):
+                    log(LOG_DEBUG, f"{track_type} track {track_id} is in another language for file {playing}")
+                    return None
                 log(LOG_DEBUG, f"Found {track_type} track by index {track_id} for file {playing}")
                 return track_id
             log(LOG_ERROR, f"{track_type} track id {track_id} is out of range for file {playing}")
@@ -390,6 +399,7 @@ class CustomMediaPreference:
             "subtitle_language": self.subtitle_language,
             "subtitle_track_id": self.subtitle_track_id,
             "subtitle_name": self.subtitle_name,
+            "subtitle_forced": self.subtitle_forced,
             "enable_subtitles": self.enable_subtitles
         }
 
@@ -410,6 +420,7 @@ class CustomMediaPreference:
         custom_media_preference.subtitle_language = json["subtitle_language"]
         custom_media_preference.subtitle_track_id = json["subtitle_track_id"]
         custom_media_preference.subtitle_name = json.get("subtitle_name", "")
+        custom_media_preference.subtitle_forced = json.get("subtitle_forced")
         custom_media_preference.enable_subtitles = json["enable_subtitles"]
         return custom_media_preference
 
@@ -440,6 +451,7 @@ class CustomMediaPreference:
         custom_media_preference.subtitle_language = (langutils.stream_code(getattr(player, 'selected_sub', None))
                                                      or player.getSelectedSubtitleLanguage())
         custom_media_preference.subtitle_name = (getattr(player, 'selected_sub', None) or {}).get('name', '') or ''
+        custom_media_preference.subtitle_forced = player.isForcedTrack(getattr(player, 'selected_sub', None) or {})
         # If the selected subtitle track has "original" or "unknown" in its name, store the special code
         if hasattr(player, 'selected_sub') and player.selected_sub:
             sub_name_lower = player.selected_sub.get('name', '').lower()
